@@ -1,0 +1,113 @@
+import discord
+from discord.ext import commands
+from discord import app_commands
+import aiohttp
+import asyncio
+import random
+from bs4 import BeautifulSoup
+from datetime import datetime, timedelta
+from urllib.parse import urljoin
+
+TOKEN = "BOT_TOKENİNİ_BURAYA_YAZ"
+
+HEDEF_SITE = "https://www.ornekmagaza.com/kategori/elektronik"
+
+intents = discord.Intents.default()
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+# ================= CACHE =================
+cache_veri = []
+son_cekim = None
+CACHE_SURESI = timedelta(minutes=30)
+
+# ================= HEADERS =================
+def header_olustur():
+    user_agents = [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        "Mozilla/5.0 (X11; Linux x86_64)"
+    ]
+    return {
+        "User-Agent": random.choice(user_agents),
+        "Accept-Language": "tr-TR,tr;q=0.9"
+    }
+
+# ================= SCRAPING =================
+async def sayfa_cek(session, url):
+    try:
+        async with session.get(url, headers=header_olustur(), timeout=15) as r:
+            if r.status == 200:
+                html = await r.text()
+                return BeautifulSoup(html, "html.parser")
+    except:
+        return None
+
+async def urunleri_cek(max_sayfa=3):
+    global cache_veri, son_cekim
+
+    if son_cekim and datetime.now() - son_cekim < CACHE_SURESI:
+        return cache_veri, True  # cache'den
+
+    urunler = []
+
+    async with aiohttp.ClientSession() as session:
+        for sayfa in range(1, max_sayfa + 1):
+            url = f"{HEDEF_SITE}?page={sayfa}"
+            soup = await sayfa_cek(session, url)
+            if not soup:
+                break
+
+            kartlar = soup.find_all("div", class_="product-item")
+            if not kartlar:
+                break
+
+            for kart in kartlar[:5]:  # spam olmasın
+                isim = kart.find("h3")
+                fiyat = kart.find("span", class_="price")
+                link = kart.find("a", href=True)
+
+                urunler.append({
+                    "isim": isim.text.strip() if isim else "Bilinmiyor",
+                    "fiyat": fiyat.text.strip() if fiyat else "?",
+                    "link": urljoin(HEDEF_SITE, link["href"]) if link else ""
+                })
+
+                await asyncio.sleep(random.uniform(0.5, 1.2))
+
+    cache_veri = urunler
+    son_cekim = datetime.now()
+    return urunler, False
+
+# ================= DISCORD =================
+@bot.event
+async def on_ready():
+    await bot.tree.sync()
+    print(f"Giriş yapıldı: {bot.user}")
+
+@bot.tree.command(name="uruncek", description="Ürünleri getirir")
+async def uruncek(interaction: discord.Interaction):
+    await interaction.response.defer(thinking=True)
+
+    urunler, cache = await urunleri_cek()
+
+    if not urunler:
+        await interaction.followup.send("❌ Ürün bulunamadı.")
+        return
+
+    embed = discord.Embed(
+        title="🛒 Ürün Listesi",
+        description="(Cache)" if cache else "(Canlı çekildi)",
+        color=discord.Color.green()
+    )
+
+    for u in urunler:
+        embed.add_field(
+            name=u["isim"],
+            value=f"💰 {u['fiyat']}\n🔗 [Link]({u['link']})",
+            inline=False
+        )
+
+    embed.set_footer(text="Bot aktif 🚀")
+    await interaction.followup.send(embed=embed)
+
+bot.run(TOKEN)
